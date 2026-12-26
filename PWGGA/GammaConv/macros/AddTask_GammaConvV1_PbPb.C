@@ -52,7 +52,10 @@ void AddTask_GammaConvV1_PbPb(
   Bool_t    enableMultiplicityWeighting   = kFALSE,   //
   TString   periodNameAnchor              = "",       //
   Int_t     enableMatBudWeightsPi0        = 0,        // 1 = three radial bins, 2 = 10 radial bins
-  Int_t     enableElecDeDxPostCalibration = 0,        // 0 = off, 1 = as function of TPC clusters, 2 = as function of convR. Option 2 is available only if FEPC is given.
+  Int_t     enableElecDeDxPostCalibration = 0,        // ones digit: 0 = off, 1 = as function of TPC clusters, 2 = as function of convR. Option 2 is available only if FEPC is given.
+                                                      // tens digit: pion rejection via the electron line, 0 = off (cut on n sigma pion), 1 = equivalent lower border on n sigma electron vs p,
+                                                      //             2 = vs p and TPC clusters. Needs FPRE (one file, or one per cut separated by +). Applies to data and MC,
+                                                      //             e.g. 22 for data with convR post calibration and 20 for MC.
   Int_t     enableFlattening              = 0,
   // special settings
   Bool_t    enableChargedPrimary          = kFALSE,
@@ -60,13 +63,15 @@ void AddTask_GammaConvV1_PbPb(
   Bool_t    processAODcheckForV0s         = kFALSE,   // flag for AOD check if V0s contained in AliAODs.root and AliAODGammaConversion.root
   Int_t     theUseGetMesonWeightNew       = 0,        // 0 = off, 1 = pT meson weights only, no photon weights, 2 = pT meson weights * pT-y meson weights + gamma-from-meson behavior, 3 = pT meson weights if configured + photon pT-eta, 4 = pT meson weights * pT-y meson weights
   // subwagon config
-  TString   additionalTrainConfig         = "0",      // additional counter for trainconfig + special settings
-  Int_t     enablePionRejViaElectronLine  = 0)        // 0 = off (cut on n sigma pion), 1 = equivalent lower border on n sigma electron vs p, 2 = vs p and TPC clusters. Needs FPRE (one file, or one per cut separated by +).
+  TString   additionalTrainConfig         = "0")       // additional counter for trainconfig + special settings
   {
 
   AliCutHandlerPCM cuts;
 
   Int_t isHeavyIon                    = 1;
+  // the tens digit of enableElecDeDxPostCalibration selects the pion rejection via the electron line
+  Int_t enablePionRejViaElectronLine  = enableElecDeDxPostCalibration/10;
+  enableElecDeDxPostCalibration       = enableElecDeDxPostCalibration%10;
   TString fileNamePtWeights           = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FPTW:");
   TString fileNameGammaPtEtaWeights   = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FGAW:");
   TString fileNameMesonPtYWeights     = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FMYW:");
