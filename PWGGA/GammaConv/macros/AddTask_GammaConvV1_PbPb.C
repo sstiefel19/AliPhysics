@@ -39,7 +39,7 @@ void AddTask_GammaConvV1_PbPb(
   Int_t     debugLevel                    = 0,        // introducing debug levels for grid running
   // settings for weights
 
-  // FPTW:fileNamePtWeights, FGAW:fileNameGammaPtEtaWeights, FMYW:fileNameMesonPtYWeights, FMUW:fileNameMultWeights, FMAW:fileNameMatBudWeights, FEPC:fileNamedEdxPostCalib, FCEF:fileNameCentFlattening, separate with ; NB on FEPC: can be one filename for all cut configs OR one filename per cut config separated by '+'. If no filename at all is given and enableElecDeDxPostCalibration>0 the maps are taken from the OADB. Also ['FMLR:enable/enableP/enableM' -> Machine learning Trees; 'FMLR:config_file.yml' => Apply ML model]
+  // FPTW:fileNamePtWeights, FGAW:fileNameGammaPtEtaWeights, FMYW:fileNameMesonPtYWeights, FMUW:fileNameMultWeights, FMAW:fileNameMatBudWeights, FEPC:fileNamedEdxPostCalib, FCEF:fileNameCentFlatten, FPRE:fileNamePionRejElectronLineing, separate with ; NB on FEPC: can be one filename for all cut configs OR one filename per cut config separated by '+'. If no filename at all is given and enableElecDeDxPostCalibration>0 the maps are taken from the OADB. Also ['FMLR:enable/enableP/enableM' -> Machine learning Trees; 'FMLR:config_file.yml' => Apply ML model]
  
   TString   fileNameExternalInputs        = "",
   Int_t     acceptedAddedParticles        = 0,        // select which injected particles are to be accepted (defined in terms of MC headers). Specifics depend on the actual MC
@@ -60,7 +60,8 @@ void AddTask_GammaConvV1_PbPb(
   Bool_t    processAODcheckForV0s         = kFALSE,   // flag for AOD check if V0s contained in AliAODs.root and AliAODGammaConversion.root
   Int_t     theUseGetMesonWeightNew       = 0,        // 0 = off, 1 = pT meson weights only, no photon weights, 2 = pT meson weights * pT-y meson weights + gamma-from-meson behavior, 3 = pT meson weights if configured + photon pT-eta, 4 = pT meson weights * pT-y meson weights
   // subwagon config
-  TString   additionalTrainConfig         = "0")       // additional counter for trainconfig + special settings
+  TString   additionalTrainConfig         = "0",      // additional counter for trainconfig + special settings
+  Int_t     enablePionRejViaElectronLine  = 0)        // 0 = off (cut on n sigma pion), 1 = equivalent lower border on n sigma electron vs p, 2 = vs p and TPC clusters. Needs FPRE (one file, or one per cut separated by +).
   {
 
   AliCutHandlerPCM cuts;
@@ -73,6 +74,7 @@ void AddTask_GammaConvV1_PbPb(
   TString fileNameMatBudWeights       = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FMAW:");
   TString fileNamedEdxPostCalib       = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FEPC:");
   TString fileNameCentFlattening      = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FCEF:");
+  TString fileNamePionRejElectronLine = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FPRE:");
   TString fileNameBDT                 = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FBDT:");
   TString fileNameMLR                 = cuts.GetSpecialFileNameFromString (fileNameExternalInputs, "FMLR:");
 
@@ -5200,6 +5202,17 @@ void AddTask_GammaConvV1_PbPb(
     }
   }
 
+  // extract single filenames from fileNamePionRejElectronLine (same convention as for FEPC)
+  TObjArray *lArrFnamesPionRejElectronLine = nullptr;
+  if (enablePionRejViaElectronLine){
+    lArrFnamesPionRejElectronLine = fileNamePionRejElectronLine.Tokenize("+");
+    int lNFnames = lArrFnamesPionRejElectronLine ? lArrFnamesPionRejElectronLine->GetEntriesFast() : 0;
+    if (!(lNFnames == 1) && !(lNFnames == numberOfCuts)){
+      cout << "ERROR: FPRE either has to be one filename or several separated by a '+' where the number of filenames has to match the number of cuts in the trainconfig." << endl;
+      return;
+    }
+  }
+
   TList *EventCutList = new TList();
   TList *ConvCutList = new TList();
   TList *MesonCutList = new TList();
@@ -5774,6 +5787,16 @@ void AddTask_GammaConvV1_PbPb(
       }
       analysisCuts[i]->SetDoElecDeDxPostCalibration(kTRUE);
       cout << "Enabled TPC dEdx recalibration." << endl;
+    }
+    // applies to data and MC, independently of the dEdx recalibration
+    if (enablePionRejViaElectronLine){
+      int lNFnames = lArrFnamesPionRejElectronLine->GetEntriesFast();
+      const TString &lFname = (static_cast<TObjString*>(lArrFnamesPionRejElectronLine->At(lNFnames > 1 ? i : 0)))->GetString();
+      if (!analysisCuts[i]->InitializePionRejectionViaElectronLine(enablePionRejViaElectronLine, lFname)){
+        cout << "ERROR: enablePionRejViaElectronLine = " << enablePionRejViaElectronLine << " but the table could not be loaded from '" << lFname.Data() << "'" << endl;
+        return;
+      }
+      printf("Cut config %s_%s_%s:\nEnabled pion rejection via the electron line, mode %d, table %s\n", cuts.GetEventCut(i).Data(), cuts.GetPhotonCut(i).Data(), cuts.GetMesonCut(i).Data(), enablePionRejViaElectronLine, lFname.Data());
     }
     analysisCuts[i]->InitializeCutsFromCutString((cuts.GetPhotonCut(i)).Data());
 

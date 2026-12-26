@@ -229,6 +229,10 @@ class AliConversionPhotonCuts : public AliAnalysisCuts {
     Bool_t SetChi2GammaCut(Int_t chi2GammaCut);
     Bool_t SetTPCdEdxCutPionLine(Int_t pidedxSigmaCut);
     Bool_t SetTPCdEdxCutElectronLine(Int_t ededxSigmaCut);
+    Bool_t InitializePionRejectionViaElectronLine(Int_t mode, TString filename);
+    Int_t GetPionRejectionViaElectronLineMode() const {return fPionRejViaElectronLineMode;}
+    Double_t GetElectronLineForPionRejection(Double_t p, Double_t nTPCCl, Double_t nSigmaAbovePionLine) const;
+    Bool_t FailsPionLineCut(AliVTrack* track, Double_t nSigmaElectron, Double_t nSigmaAbovePionLine) const;
     Bool_t SetSinglePtCut(Int_t singlePtCut);
     Bool_t SetTPCClusterCut(Int_t clsTPCCut);
     Bool_t SetEtaCut(Int_t etaCut);
@@ -333,6 +337,9 @@ class AliConversionPhotonCuts : public AliAnalysisCuts {
     Double_t          fPIDnSigmaAbovePionLineHighPt;        ///< sigma cut
     Double_t          fPIDMinPnSigmaAbovePionLine;          ///< sigma cut
     Double_t          fPIDMaxPnSigmaAbovePionLine;          ///< sigma cut
+    Int_t             fPionRejViaElectronLineMode;          ///< 0: cut on n sigma pion (default), 1: equivalent lower border on n sigma electron vs p, 2: vs p and TPC clusters
+    TH2F*             fHistoPionLineIcept;                  ///< intercept a of <n sigma pion> = a + b * n sigma electron for electrons, vs p and TPC clusters
+    TH2F*             fHistoPionLineSlope;                  ///< slope b of <n sigma pion> = a + b * n sigma electron for electrons, vs p and TPC clusters
     Double_t          fDoKaonRejectionLowP;                 ///< Kaon rejection at low p
     Double_t          fDoProtonRejectionLowP;               ///< Proton rejection at low p
     Double_t          fDoPionRejectionLowP;                 ///< Pion rejection at low p
@@ -473,7 +480,7 @@ class AliConversionPhotonCuts : public AliAnalysisCuts {
     void RemovePhotonWithHigherChi2(TItRemove &theI1, TItRemove &theI2) const;
 
     /// \cond CLASSIMP
-    ClassDef(AliConversionPhotonCuts,41)
+    ClassDef(AliConversionPhotonCuts,42)
     /// \endcond
 };
 

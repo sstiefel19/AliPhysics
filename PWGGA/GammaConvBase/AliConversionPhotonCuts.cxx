@@ -146,6 +146,9 @@ AliConversionPhotonCuts::AliConversionPhotonCuts(const char *name,const char *ti
   fPIDnSigmaAbovePionLineHighPt(-100),
   fPIDMinPnSigmaAbovePionLine(0),
   fPIDMaxPnSigmaAbovePionLine(0),
+  fPionRejViaElectronLineMode(0),
+  fHistoPionLineIcept(NULL),
+  fHistoPionLineSlope(NULL),
   fDoKaonRejectionLowP(kFALSE),
   fDoProtonRejectionLowP(kFALSE),
   fDoPionRejectionLowP(kFALSE),
@@ -335,6 +338,9 @@ AliConversionPhotonCuts::AliConversionPhotonCuts(const AliConversionPhotonCuts &
   fPIDnSigmaAbovePionLineHighPt(ref.fPIDnSigmaAbovePionLineHighPt),
   fPIDMinPnSigmaAbovePionLine(ref.fPIDMinPnSigmaAbovePionLine),
   fPIDMaxPnSigmaAbovePionLine(ref.fPIDMaxPnSigmaAbovePionLine),
+  fPionRejViaElectronLineMode(ref.fPionRejViaElectronLineMode),
+  fHistoPionLineIcept(ref.fHistoPionLineIcept ? (TH2F*)ref.fHistoPionLineIcept->Clone() : NULL),
+  fHistoPionLineSlope(ref.fHistoPionLineSlope ? (TH2F*)ref.fHistoPionLineSlope->Clone() : NULL),
   fDoKaonRejectionLowP(ref.fDoKaonRejectionLowP),
   fDoProtonRejectionLowP(ref.fDoProtonRejectionLowP),
   fDoPionRejectionLowP(ref.fDoPionRejectionLowP),
@@ -502,6 +508,14 @@ AliConversionPhotonCuts::~AliConversionPhotonCuts() {
       delete fProfileContainingMaterialBudgetWeights;
       fProfileContainingMaterialBudgetWeights = 0x0;
   }
+  if(fHistoPionLineIcept){
+    delete fHistoPionLineIcept;
+    fHistoPionLineIcept = NULL;
+  }
+  if(fHistoPionLineSlope){
+    delete fHistoPionLineSlope;
+    fHistoPionLineSlope = NULL;
+  }
 
   // if( fHistoEleMapRecalib != NULL){
   //   delete fHistoEleMapRecalib;
@@ -596,6 +610,12 @@ void AliConversionPhotonCuts::InitCutHistograms(TString name, Bool_t preCut){
   if (fProfileContainingMaterialBudgetWeights){
       fProfileContainingMaterialBudgetWeights->SetName("InputMaterialBudgetWeightsPerGamma");
       fHistograms->Add(fProfileContainingMaterialBudgetWeights);
+  }
+
+  if (fPionRejViaElectronLineMode > 0 && fHistoPionLineIcept && fHistoPionLineSlope){
+    // copies of the table, so that the output records the mode and the values that were used
+    fHistograms->Add(fHistoPionLineIcept->Clone(Form("PionLineIcept_mode%d",fPionRejViaElectronLineMode)));
+    fHistograms->Add(fHistoPionLineSlope->Clone(Form("PionLineSlope_mode%d",fPionRejViaElectronLineMode)));
   }
 
   if (fDoElecDeDxPostCalibration || fElecDeDxPostCalibrationInitialized){
@@ -840,6 +860,109 @@ Bool_t AliConversionPhotonCuts::InitializeElecDeDxPostCalibration(TString filena
   fElecDeDxPostCalibrationInitialized=kTRUE;
   return kTRUE;
 }
+///________________________________________________________________________
+Bool_t AliConversionPhotonCuts::InitializePionRejectionViaElectronLine(Int_t mode, TString filename) {
+  // Replace the rejection "n sigma pion < X" by the equivalent lower border on the
+  // (post-calibrated, if enabled) n sigma electron. For electrons the two are related by
+  //   <n sigma pion> = a + b * n sigma electron
+  // with a and b taken from MC true conversion electrons, so the border is (X - a)/b.
+  // X remains the value selected by the cut string (pidedxSigmaCut), the momentum ranges
+  // remain those of piMomdedxSigmaCut and piMaxMomdedxSigmaCut.
+  // mode 0: off (cut on n sigma pion)
+  // mode 1: a and b as function of the track momentum           (histograms PionLineIcept_p,    PionLineSlope_p)
+  // mode 2: a and b as function of momentum and TPC clusters    (histograms PionLineIcept_pNcl, PionLineSlope_pNcl)
+  // The histograms have the momentum on the x axis and the number of TPC clusters on the y axis;
+  // every cell has to be filled.
+
+  if(fHistoPionLineIcept){ delete fHistoPionLineIcept; fHistoPionLineIcept = NULL; }
+  if(fHistoPionLineSlope){ delete fHistoPionLineSlope; fHistoPionLineSlope = NULL; }
+  fPionRejViaElectronLineMode = 0;
+  if(mode == 0) return kTRUE;
+  if(mode != 1 && mode != 2){
+    AliError(Form("pion rejection via electron line: mode %d not defined",mode));
+    return kFALSE;
+  }
+
+  TFile *file = TFile::Open(filename.Data());
+  if(!file || file->IsZombie()){
+    AliError(Form("file for pion rejection via electron line %s not found",filename.Data()));
+    return kFALSE;
+  }
+  const char* suffix = (mode == 1) ? "p" : "pNcl";
+  TH2F* hIcept = dynamic_cast<TH2F*>(file->Get(Form("PionLineIcept_%s",suffix)));
+  TH2F* hSlope = dynamic_cast<TH2F*>(file->Get(Form("PionLineSlope_%s",suffix)));
+  if(!hIcept || !hSlope){
+    AliError(Form("histograms PionLineIcept_%s and PionLineSlope_%s not found in %s",suffix,suffix,filename.Data()));
+    file->Close(); delete file;
+    return kFALSE;
+  }
+  if(hIcept->GetNbinsX() != hSlope->GetNbinsX() || hIcept->GetNbinsY() != hSlope->GetNbinsY()){
+    AliError("intercept and slope histograms for pion rejection via electron line have different binning");
+    file->Close(); delete file;
+    return kFALSE;
+  }
+  for(Int_t ix = 1; ix <= hSlope->GetNbinsX(); ix++){
+    for(Int_t iy = 1; iy <= hSlope->GetNbinsY(); iy++){
+      if(!(hSlope->GetBinContent(ix,iy) > 0.)){
+        AliError(Form("slope for pion rejection via electron line not positive in bin %d,%d of %s",ix,iy,hSlope->GetName()));
+        file->Close(); delete file;
+        return kFALSE;
+      }
+    }
+  }
+  fHistoPionLineIcept = (TH2F*)hIcept->Clone("fHistoPionLineIcept");
+  fHistoPionLineSlope = (TH2F*)hSlope->Clone("fHistoPionLineSlope");
+  fHistoPionLineIcept->SetDirectory(0);
+  fHistoPionLineSlope->SetDirectory(0);
+  file->Close();
+  delete file;
+  fPionRejViaElectronLineMode = mode;
+  AliInfo(Form("pion rejection via electron line: mode %d, table from %s",mode,filename.Data()));
+  return kTRUE;
+}
+
+///________________________________________________________________________
+Double_t AliConversionPhotonCuts::GetElectronLineForPionRejection(Double_t p, Double_t nTPCCl, Double_t nSigmaAbovePionLine) const {
+  // Lower border on n sigma electron that corresponds to n sigma pion = nSigmaAbovePionLine
+  // for an electron of momentum p with nTPCCl TPC clusters. The border is calculated at the
+  // (geometric) centres of the momentum bins and interpolated linearly in ln(p); outside of
+  // the first and last centre the value of that bin is used.
+
+  if(!fHistoPionLineIcept || !fHistoPionLineSlope){
+    AliFatal("pion rejection via electron line requested, but the table is not initialized");
+    return -1e9;
+  }
+  const TAxis* axP = fHistoPionLineIcept->GetXaxis();
+  const TAxis* axN = fHistoPionLineIcept->GetYaxis();
+  Int_t iy = axN->FindFixBin(nTPCCl);
+  if(iy < 1) iy = 1;
+  if(iy > axN->GetNbins()) iy = axN->GetNbins();
+  const Int_t nx = axP->GetNbins();
+
+  Int_t ix = axP->FindFixBin(p);
+  if(ix < 1) ix = 1;
+  if(ix > nx) ix = nx;
+  const Double_t centre = TMath::Sqrt(axP->GetBinLowEdge(ix)*axP->GetBinUpEdge(ix));
+  const Double_t border = (nSigmaAbovePionLine - fHistoPionLineIcept->GetBinContent(ix,iy))/fHistoPionLineSlope->GetBinContent(ix,iy);
+
+  // neighbouring bin on the side of p
+  const Int_t ixN = (p < centre) ? ix-1 : ix+1;
+  if(ixN < 1 || ixN > nx || !(p > 0.)) return border;
+  const Double_t centreN = TMath::Sqrt(axP->GetBinLowEdge(ixN)*axP->GetBinUpEdge(ixN));
+  const Double_t borderN = (nSigmaAbovePionLine - fHistoPionLineIcept->GetBinContent(ixN,iy))/fHistoPionLineSlope->GetBinContent(ixN,iy);
+  const Double_t frac    = TMath::Log(p/centre)/TMath::Log(centreN/centre);
+  return border + frac*(borderN - border);
+}
+
+///________________________________________________________________________
+Bool_t AliConversionPhotonCuts::FailsPionLineCut(AliVTrack* track, Double_t nSigmaElectron, Double_t nSigmaAbovePionLine) const {
+  // kTRUE if the track is on the pion side of the rejection line.
+  // nSigmaElectron is the value used for the electron line cut (post-calibrated, if enabled).
+
+  if(fPionRejViaElectronLineMode == 0) return fPIDResponse->NumberOfSigmasTPC(track,AliPID::kPion) < nSigmaAbovePionLine;
+  return nSigmaElectron < GetElectronLineForPionRejection(track->P(), track->GetTPCNcls(), nSigmaAbovePionLine);
+}
+
 ///________________________________________________________________________
 Bool_t AliConversionPhotonCuts::LoadElecDeDxPostCalibration(Int_t runNumber) {
 
@@ -2093,12 +2216,12 @@ Bool_t AliConversionPhotonCuts::dEdxCuts(AliVTrack *fCurrentTrack,AliConversionP
     // TPC Pion Line
     if( fCurrentTrack->P()>fPIDMinPnSigmaAbovePionLine && fCurrentTrack->P()<fPIDMaxPnSigmaAbovePionLine ){
       if(fDoElecDeDxPostCalibration){
-        if( electronNSigmaTPCCor >fPIDnSigmaBelowElectronLine && electronNSigmaTPCCor < fPIDnSigmaAboveElectronLine && fPIDResponse->NumberOfSigmasTPC(fCurrentTrack,AliPID::kPion)<fPIDnSigmaAbovePionLine){
+        if( electronNSigmaTPCCor >fPIDnSigmaBelowElectronLine && electronNSigmaTPCCor < fPIDnSigmaAboveElectronLine && FailsPionLineCut(fCurrentTrack,electronNSigmaTPCCor,fPIDnSigmaAbovePionLine)){
           if(fHistodEdxCuts)fHistodEdxCuts->Fill(cutIndex,fCurrentTrack->Pt());
           return kFALSE;
         }
       } else{
-        if( electronNSigmaTPC > fPIDnSigmaBelowElectronLine && electronNSigmaTPC < fPIDnSigmaAboveElectronLine && fPIDResponse->NumberOfSigmasTPC(fCurrentTrack,AliPID::kPion)<fPIDnSigmaAbovePionLine){
+        if( electronNSigmaTPC > fPIDnSigmaBelowElectronLine && electronNSigmaTPC < fPIDnSigmaAboveElectronLine && FailsPionLineCut(fCurrentTrack,electronNSigmaTPC,fPIDnSigmaAbovePionLine)){
           if(fHistodEdxCuts)fHistodEdxCuts->Fill(cutIndex,fCurrentTrack->Pt());
           return kFALSE;
         }
@@ -2109,12 +2232,12 @@ Bool_t AliConversionPhotonCuts::dEdxCuts(AliVTrack *fCurrentTrack,AliConversionP
     // High Pt Pion rej
     if( fCurrentTrack->P()>fPIDMaxPnSigmaAbovePionLine ){
       if(fDoElecDeDxPostCalibration){
-        if( electronNSigmaTPCCor > fPIDnSigmaBelowElectronLine && electronNSigmaTPCCor < fPIDnSigmaAboveElectronLine && fPIDResponse->NumberOfSigmasTPC(fCurrentTrack,AliPID::kPion)<fPIDnSigmaAbovePionLineHighPt){
+        if( electronNSigmaTPCCor > fPIDnSigmaBelowElectronLine && electronNSigmaTPCCor < fPIDnSigmaAboveElectronLine && FailsPionLineCut(fCurrentTrack,electronNSigmaTPCCor,fPIDnSigmaAbovePionLineHighPt)){
           if(fHistodEdxCuts)fHistodEdxCuts->Fill(cutIndex,fCurrentTrack->Pt());
           return kFALSE;
         }
       } else{
-        if( electronNSigmaTPC > fPIDnSigmaBelowElectronLine && electronNSigmaTPC < fPIDnSigmaAboveElectronLine && fPIDResponse->NumberOfSigmasTPC(fCurrentTrack,AliPID::kPion)<fPIDnSigmaAbovePionLineHighPt){
+        if( electronNSigmaTPC > fPIDnSigmaBelowElectronLine && electronNSigmaTPC < fPIDnSigmaAboveElectronLine && FailsPionLineCut(fCurrentTrack,electronNSigmaTPC,fPIDnSigmaAbovePionLineHighPt)){
           if(fHistodEdxCuts)fHistodEdxCuts->Fill(cutIndex,fCurrentTrack->Pt());
           return kFALSE;
         }
@@ -2733,6 +2856,13 @@ void AliConversionPhotonCuts::PrintCutsWithValues() {
     printf("\t accept: %3.2f < n sigma_{e,TPC} < %3.2f\n", fPIDnSigmaBelowElectronLine, fPIDnSigmaAboveElectronLine );
     printf("\t reject: %3.2f < p_{e,T} < %3.2f, n sigma_{pi,TPC} < %3.2f\n", fPIDMinPnSigmaAbovePionLine, fPIDMaxPnSigmaAbovePionLine, fPIDnSigmaAbovePionLine );
     printf("\t reject: p_{e,T} > %3.2f, n sigma_{pi,TPC} < %3.2f\n", fPIDMaxPnSigmaAbovePionLine, fPIDnSigmaAbovePionLineHighPt );
+    if (fPionRejViaElectronLineMode > 0){
+      printf("\t n sigma_{pi,TPC} rejection replaced by the equivalent lower border on n sigma_{e,TPC}, mode %d (%s)\n", fPionRejViaElectronLineMode, fPionRejViaElectronLineMode == 1 ? "vs p" : "vs p and TPC clusters");
+      if (fHistoPionLineIcept && fHistoPionLineSlope)
+        printf("\t\t border for 150 TPC clusters = %3.2f, %3.2f, %3.2f, %3.2f at p = 0.5, 1.0, 2.0, 5.0 GeV/c\n",
+               GetElectronLineForPionRejection(0.5,150,fPIDnSigmaAbovePionLine), GetElectronLineForPionRejection(1.0,150,fPIDnSigmaAbovePionLine),
+               GetElectronLineForPionRejection(2.0,150,fPIDnSigmaAbovePionLine), GetElectronLineForPionRejection(5.0,150,fPIDnSigmaAbovePionLine));
+    }
     if (fDoPionRejectionLowP) printf("\t reject: p_{e,T} < %3.2f, -%3.2f < n sigma_{pi,TPC} < %3.2f\n", fPIDMinPPionRejectionLowP, fPIDnSigmaAtLowPAroundPionLine, fPIDnSigmaAtLowPAroundPionLine );
     if (fDoKaonRejectionLowP) printf("\t reject: -%3.2f < n sigma_{K,TPC} < %3.2f\n", fPIDnSigmaAtLowPAroundKaonLine, fPIDnSigmaAtLowPAroundKaonLine );
     if (fDoProtonRejectionLowP) printf("\t reject: -%3.2f < n sigma_{p,TPC} < %3.2f\n", fPIDnSigmaAtLowPAroundProtonLine, fPIDnSigmaAtLowPAroundProtonLine );
